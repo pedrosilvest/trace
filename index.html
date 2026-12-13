@@ -6,7 +6,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trace">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
 <style>
+  [hidden] { display: none !important; }
+  #zooms { position: fixed; left: 0; right: 0; bottom: calc(76px + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 8px; pointer-events: none; }
+  #zooms button, #install, #help button { border: 0; background: rgba(0,0,0,.55); color: #fff; font: 600 14px -apple-system, sans-serif; }
+  #zooms button { width: 44px; height: 44px; border-radius: 50%; pointer-events: auto; }
+  #zooms button[aria-pressed=true] { background: #fff; color: #000; }
+  #install { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; padding: 10px 14px; border-radius: 10px; }
+  #help { position: fixed; inset: 0; background: rgba(0,0,0,.9); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; line-height: 1.5; }
+  #help img { width: 96px; height: 96px; border-radius: 22px; }
+  #help button { padding: 10px 20px; border-radius: 10px; background: #fff; color: #000; }
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 16px -apple-system, sans-serif; color: #fff; }
   video, #overlay { position: fixed; inset: 0; width: 100%; height: 100%; }
   video { object-fit: cover; }
@@ -23,6 +35,16 @@
 <video id="cam" autoplay playsinline muted></video>
 <img id="overlay" alt="" draggable="false" hidden>
 <p id="msg">Starting camera…</p>
+<div id="zooms" role="group" aria-label="Camera zoom"></div>
+<button id="install" hidden>Install</button>
+<div id="help" role="dialog" aria-label="Install on iPhone" hidden>
+  <img src="icon.png" alt="">
+  <p>To put Trace on your Home Screen:<br>
+     1. Tap the <b>Share</b> button in Safari (the square with an arrow).<br>
+     2. Choose <b>Add to Home Screen</b>.<br>
+     3. Tap <b>Add</b>.</p>
+  <button id="helpClose">Close</button>
+</div>
 <div id="bar">
   <label class="btn" for="file">Choose image</label>
   <input id="file" type="file" accept="image/*">
@@ -31,10 +53,51 @@
 <script>
 const $ = id => document.getElementById(id);
 
+let zoom = 1, track = null, hwZoom = null, camId = null, probed = false;
+
+// A back camera whose zoom range starts lower than the current one (the lens set that includes 0.5x), if any.
+async function widerCamera() {
+  try {
+    let best = null, bestMin = hwZoom ? hwZoom.min : Infinity;
+    for (const d of await navigator.mediaDevices.enumerateDevices()) {
+      const c = d.kind === 'videoinput' && d.getCapabilities ? d.getCapabilities() : {};
+      if (c.zoom && c.facingMode && c.facingMode.includes('environment') && c.zoom.min < bestMin) { best = d.deviceId; bestMin = c.zoom.min; }
+    }
+    return best;
+  } catch (e) { return null; }
+}
+
+function setZoom(z) {
+  zoom = z;
+  // shortcut: without hardware zoom the preview is just enlarged (digital zoom, no 0.5x).
+  if (hwZoom) track.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {});
+  else $('cam').style.transform = `scale(${z})`;
+  for (const b of $('zooms').children) b.setAttribute('aria-pressed', b.dataset.z == z);
+}
+
+function buildZoomButtons() {
+  const levels = hwZoom ? [0.5, 1, 2, 3, 5].filter(z => z >= hwZoom.min - 0.01 && z <= hwZoom.max) : [1, 2, 3];
+  $('zooms').replaceChildren(...levels.map(z => {
+    const b = document.createElement('button');
+    b.dataset.z = z; b.textContent = z + '×'; b.onclick = () => setZoom(z);
+    return b;
+  }));
+  if (levels.length) setZoom(levels.includes(zoom) ? zoom : levels.includes(1) ? 1 : levels[0]);
+}
+
 async function startCamera() {
   try {
-    $('cam').srcObject = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if ($('cam').srcObject) $('cam').srcObject.getTracks().forEach(t => t.stop());
+    const stream = await navigator.mediaDevices.getUserMedia({ video: camId ? { deviceId: { exact: camId } } : { facingMode: 'environment' }, audio: false });
+    track = stream.getVideoTracks()[0];
+    hwZoom = (track.getCapabilities && track.getCapabilities().zoom) || null;
+    if (!probed) {
+      probed = true;
+      if (camId = await widerCamera()) { track.stop(); return startCamera(); }
+    }
+    $('cam').srcObject = stream;
     $('msg').hidden = true;
+    buildZoomButtons();
   } catch (e) {
     // Also lands here when not served over https (mediaDevices is undefined).
     $('msg').textContent = 'Camera unavailable: allow camera access in Settings and open this page over https.';
@@ -77,6 +140,11 @@ $('overlay').onpointermove = e => {
   applyTransform();
 };
 $('opacity').oninput = e => $('overlay').style.opacity = e.target.value;
+
+// iOS gives web pages no way to add the icon themselves, so the button shows the steps. Hidden once installed.
+$('install').hidden = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+$('install').onclick = () => $('help').hidden = false;
+$('helpClose').onclick = () => $('help').hidden = true;
 
 // iOS stops the camera and drops the wake lock when the app is backgrounded.
 document.onvisibilitychange = () => { if (!document.hidden) startCamera(); };

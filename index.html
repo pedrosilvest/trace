@@ -9,17 +9,22 @@
 <meta name="apple-mobile-web-app-title" content="Trace">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="icon" href="icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#000000">
 <style>
   [hidden] { display: none !important; }
+  #tools { position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 12px; display: flex; gap: 8px; }
+  #tools button { padding: 10px 14px; border-radius: 10px; }
+  #tools button[aria-pressed=true] { background: #fff; color: #000; }
   #zooms { position: fixed; left: 0; right: 0; bottom: calc(76px + env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 8px; pointer-events: none; }
-  #zooms button, #install, #help button { border: 0; background: rgba(0,0,0,.55); color: #fff; font: 600 14px -apple-system, sans-serif; }
+  #zooms button, #tools button, #install, #help button { border: 0; background: rgba(0,0,0,.55); color: #fff; font: 600 14px -apple-system, system-ui, sans-serif; }
   #zooms button { width: 44px; height: 44px; border-radius: 50%; pointer-events: auto; }
   #zooms button[aria-pressed=true] { background: #fff; color: #000; }
   #install { position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; padding: 10px 14px; border-radius: 10px; }
   #help { position: fixed; inset: 0; background: rgba(0,0,0,.9); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; line-height: 1.5; }
   #help img { width: 96px; height: 96px; border-radius: 22px; }
   #help button { padding: 10px 20px; border-radius: 10px; background: #fff; color: #000; }
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 16px -apple-system, sans-serif; color: #fff; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 16px -apple-system, system-ui, sans-serif; color: #fff; }
   video, #overlay { position: fixed; inset: 0; width: 100%; height: 100%; }
   video { object-fit: cover; }
   #overlay { object-fit: contain; opacity: .5; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
@@ -36,13 +41,21 @@
 <img id="overlay" alt="" draggable="false" hidden>
 <p id="msg">Starting camera…</p>
 <div id="zooms" role="group" aria-label="Camera zoom"></div>
+<div id="tools" hidden>
+  <button id="mirror" aria-pressed="false">Mirror</button>
+  <button id="rotate">Rotate</button>
+</div>
 <button id="install" hidden>Install</button>
-<div id="help" role="dialog" aria-label="Install on iPhone" hidden>
+<div id="help" role="dialog" aria-label="Install Trace" hidden>
   <img src="icon.png" alt="">
-  <p>To put Trace on your Home Screen:<br>
+  <p id="helpIos">To put Trace on your Home Screen:<br>
      1. Tap the <b>Share</b> button in Safari (the square with an arrow).<br>
      2. Choose <b>Add to Home Screen</b>.<br>
      3. Tap <b>Add</b>.</p>
+  <p id="helpAndroid">To put Trace on your Home screen:<br>
+     1. Tap the <b>⋮</b> menu in Chrome (top right).<br>
+     2. Choose <b>Add to Home screen</b> or <b>Install app</b>.<br>
+     3. Tap <b>Install</b>.</p>
   <button id="helpClose">Close</button>
 </div>
 <div id="bar">
@@ -111,14 +124,20 @@ $('file').onchange = e => {
   if (!f) return;
   URL.revokeObjectURL($('overlay').src);
   $('overlay').src = URL.createObjectURL(f);
-  $('overlay').hidden = false;
-  tx = ty = 0; scale = 1; applyTransform();
+  $('overlay').hidden = $('tools').hidden = false;
+  tx = ty = rot = 0; scale = 1; mirror = false; applyTransform();
 };
 
 // Drag with one finger, pinch with two. Offsets are measured from the screen centre.
-let tx = 0, ty = 0, scale = 1;
+let tx = 0, ty = 0, scale = 1, rot = 0, mirror = false;
 const pts = new Map();
-const applyTransform = () => $('overlay').style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+// translate stays outermost so drag and pinch keep working in screen space whatever the rotation.
+const applyTransform = () => {
+  $('overlay').style.transform = `translate(${tx}px, ${ty}px) rotate(${rot}deg) scale(${mirror ? -scale : scale}, ${scale})`;
+  $('mirror').setAttribute('aria-pressed', mirror);
+};
+$('mirror').onclick = () => { mirror = !mirror; applyTransform(); };
+$('rotate').onclick = () => { rot = (rot + 90) % 360; applyTransform(); };
 const centre = () => { let x = 0, y = 0; for (const p of pts.values()) { x += p.x; y += p.y; } return { x: x / pts.size, y: y / pts.size }; };
 const spread = () => { const [a, b] = [...pts.values()]; return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0; };
 
@@ -141,9 +160,18 @@ $('overlay').onpointermove = e => {
 };
 $('opacity').oninput = e => $('overlay').style.opacity = e.target.value;
 
-// iOS gives web pages no way to add the icon themselves, so the button shows the steps. Hidden once installed.
+// Android Chrome can show a real install prompt; iOS cannot, so there the button shows the steps. Hidden once installed.
+const isAndroid = /android/i.test(navigator.userAgent);
+$('helpAndroid').hidden = !isAndroid;
+$('helpIos').hidden = isAndroid;
+let installPrompt = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); installPrompt = e; });
+addEventListener('appinstalled', () => $('install').hidden = true);
 $('install').hidden = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
-$('install').onclick = () => $('help').hidden = false;
+$('install').onclick = () => {
+  if (installPrompt) { installPrompt.prompt(); installPrompt = null; }
+  else $('help').hidden = false;
+};
 $('helpClose').onclick = () => $('help').hidden = true;
 
 // iOS stops the camera and drops the wake lock when the app is backgrounded.

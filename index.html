@@ -125,7 +125,7 @@ $('file').onchange = e => {
   URL.revokeObjectURL($('overlay').src);
   $('overlay').src = URL.createObjectURL(f);
   $('overlay').hidden = $('tools').hidden = false;
-  tx = ty = rot = 0; scale = 1; mirror = false; applyTransform();
+  tx = ty = rot = 0; scale = 1; mirror = false; setRotating(false); applyTransform();
 };
 
 // Drag with one finger, pinch with two. Offsets are measured from the screen centre.
@@ -137,7 +137,17 @@ const applyTransform = () => {
   $('mirror').setAttribute('aria-pressed', mirror);
 };
 $('mirror').onclick = () => { mirror = !mirror; applyTransform(); };
-$('rotate').onclick = () => { rot = (rot + 90) % 360; applyTransform(); };
+// Rotate mode: while on, dragging turns the image instead of moving it; the button becomes ✕ to lock the angle.
+let rotating = false;
+const setRotating = on => {
+  rotating = on;
+  $('rotate').textContent = on ? '✕' : 'Rotate';
+  $('rotate').setAttribute('aria-label', on ? 'Lock rotation' : 'Rotate image');
+  $('rotate').setAttribute('aria-pressed', on);
+};
+$('rotate').onclick = () => setRotating(!rotating);
+// Angle of the finger around the image centre, or of the line between two fingers.
+const angle = () => { const [a, b] = [...pts.values()]; const o = b || { x: innerWidth / 2 + tx, y: innerHeight / 2 + ty }; return Math.atan2(a.y - o.y, a.x - o.x); };
 const centre = () => { let x = 0, y = 0; for (const p of pts.values()) { x += p.x; y += p.y; } return { x: x / pts.size, y: y / pts.size }; };
 const spread = () => { const [a, b] = [...pts.values()]; return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0; };
 
@@ -145,6 +155,12 @@ $('overlay').onpointerdown = e => { $('overlay').setPointerCapture(e.pointerId);
 $('overlay').onpointerup = $('overlay').onpointercancel = e => pts.delete(e.pointerId);
 $('overlay').onpointermove = e => {
   if (!pts.has(e.pointerId)) return;
+  if (rotating) {
+    const a0 = angle();
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    rot += (angle() - a0) * 180 / Math.PI;
+    return applyTransform();
+  }
   const c0 = centre(), d0 = spread();
   pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
   const c1 = centre(), d1 = spread();
